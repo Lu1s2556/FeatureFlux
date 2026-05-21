@@ -1,0 +1,37 @@
+
+services:
+  featureflux-db:
+    image: postgres:16-alpine
+    container_name: featureflux-db
+    environment:
+       POSTGRES_USER: postgres
+       POSTGRES_PASSWORD: postgres
+       POSTGRES_DB: featureflux
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data  
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d featureflux"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    mem_limit: 512m
+    mem_reservation: 256m
+    cpus: 0.5
+
+    command: >
+      postgres -c shared_buffers=128MB
+               -c effective_cache_size=256MB
+               -c work_mem=8MB
+               -c maintenance_work_mem=64MB
+               -c random_page_cost=1.1
+               -c max_connections=50
+
+volumes:
+  postgres_data:
+
+networks:
+    default:
+      driver: bridge    

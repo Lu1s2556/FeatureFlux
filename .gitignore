@@ -1,7 +1,5 @@
-# Compiled class file
+# Java compiled files and logs
 *.class
-
-# Log file
 *.log
 
 # BlueJ files
@@ -10,7 +8,7 @@
 # Mobile Tools for Java (J2ME)
 .mtj.tmp/
 
-# Package Files #
+# Package / archive files
 *.jar
 *.war
 *.nar
@@ -19,6 +17,35 @@
 *.tar.gz
 *.rar
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
+# JVM crash logs
 hs_err_pid*
 replay_pid*
+
+# Build output folders
+backend/target/
+backend/**/target/
+
+# Ignorar carpetas de salida de pruebas o fuentes generadas
+backend/**/generated-sources/
+
+# Carpetas específicas del proyecto que no quieres versionar
+contexto fases/
+frontend/
+
+# Archivos específicos a ignorar
+markdown.md
+
+# IDE y sistema operativo
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+*.DS_Store
+Thumbs.db
+desktop.ini
+
+# Si alguna vez agregas frontend con Node.js
+frontend/node_modules/
+frontend/dist/
+frontend/build/
