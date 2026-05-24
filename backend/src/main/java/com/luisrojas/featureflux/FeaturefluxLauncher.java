@@ -19,7 +19,12 @@ public class FeaturefluxLauncher {
     private static final int PUERTO_POSTGRES = 5432;
     private static final int INTENTOS_CONEXION = 15;
     private static final int TIEMPO_ESPERA_CONEXION_MS = 1000;
-    private static final String URL_FRONTEND = "http://localhost:9091/frontend/index.html";
+    private static final String URL_FRONTEND = "http://localhost:9091/dashboard/index.html";
+
+    /** Nombre relativo de la carpeta hermana que contiene el proyecto de frontend. */
+    private static final String DIRECTORIO_DASHBOARD_RELATIVO = "Flux control/dashboard";
+    /** Clave de propiedad de sistema usada para inyectar la ubicación del frontend en Spring. */
+    private static final String PROPIEDAD_RUTA_FRONTEND = "frontend.ruta.absoluta";
 
     public static void main(String[] args) {
         System.out.println("[INICIO] Iniciando el orquestador de desarrollo FeatureFlux...");
@@ -29,6 +34,8 @@ public class FeaturefluxLauncher {
 
             levantarContenedores(raizProyecto);
             esperarDisponibilidadPostgres();
+
+            resolverRutaFrontendExterno(raizProyecto);
 
             System.out.println("[INFO] Iniciando la aplicación Spring Boot...");
             FeaturefluxApplication.main(args);
@@ -170,6 +177,31 @@ public class FeaturefluxLauncher {
             }
         }
         System.out.println("[ADVERTENCIA] No se pudo verificar la conexión con PostgreSQL tras " + INTENTOS_CONEXION + " intentos. Procediendo con el inicio...");
+    }
+
+    /**
+     * Resuelve de forma dinámica la ruta absoluta del directorio de frontend externo
+     * (carpeta hermana de la raíz del proyecto) y la registra como propiedad de sistema
+     * para que Spring Boot la consuma mediante {@code @Value}.
+     *
+     * @param raizProyecto directorio raíz de FeatureFlux donde reside docker-compose.yml
+     * @throws FileNotFoundException si el directorio del dashboard externo no existe
+     */
+    private static void resolverRutaFrontendExterno(File raizProyecto) throws FileNotFoundException {
+        // El dashboard vive como directorio hermano: .../Proyectos/Flux control/dashboard
+        File directorioProyectos = raizProyecto.getParentFile();
+        File dirDashboard = new File(directorioProyectos, DIRECTORIO_DASHBOARD_RELATIVO);
+
+        if (!dirDashboard.exists() || !dirDashboard.isDirectory()) {
+            throw new FileNotFoundException(
+                    "No se encontró el directorio del dashboard externo en: " + dirDashboard.getAbsolutePath()
+                    + ". Verifique que la carpeta '" + DIRECTORIO_DASHBOARD_RELATIVO + "' exista junto a la raíz del proyecto.");
+        }
+
+        // Convertir a URI con formato file:/ compatible con ResourceHandlerRegistry de Spring
+        String uriDashboard = dirDashboard.toURI().toString();
+        System.setProperty(PROPIEDAD_RUTA_FRONTEND, uriDashboard);
+        System.out.println("[INFO] Ruta del dashboard externo registrada: " + uriDashboard);
     }
 
     /**
