@@ -33,7 +33,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         registry.addResourceHandler("/dashboard/**")
-                .addResourceLocations(rutaFrontendExterna)
+                .addResourceLocations(rutaFrontendExterna, "classpath:/static/Flux control/")
                 .setCacheControl(CacheControl.maxAge(DURACION_CACHE_MINUTOS, TimeUnit.MINUTES));
     }
 }

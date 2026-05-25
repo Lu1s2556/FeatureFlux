@@ -19,7 +19,7 @@ public class FeaturefluxLauncher {
     private static final int PUERTO_POSTGRES = 5432;
     private static final int INTENTOS_CONEXION = 15;
     private static final int TIEMPO_ESPERA_CONEXION_MS = 1000;
-    private static final String URL_FRONTEND = "http://localhost:9091/dashboard/index.html";
+    private static String URL_FRONTEND = null;
 
     /** Nombre relativo de la carpeta hermana que contiene el proyecto de frontend. */
     private static final String DIRECTORIO_DASHBOARD_RELATIVO = "Flux control/dashboard";
@@ -40,6 +40,13 @@ public class FeaturefluxLauncher {
             System.out.println("[INFO] Iniciando la aplicación Spring Boot...");
             FeaturefluxApplication.main(args);
 
+            // Abrir únicamente el index.html empaquetado en este módulo (ignorar dashboards externos)
+            File indexStatic = new File(raizProyecto, "backend/src/main/resources/static/Flux control/index.html");
+            if (indexStatic.exists()) {
+                URL_FRONTEND = indexStatic.toURI().toString();
+            } else {
+                throw new FileNotFoundException("No se encontró el archivo estático de frontend en: " + indexStatic.getAbsolutePath());
+            }
             abrirNavegador(URL_FRONTEND);
 
         } catch (Exception e) {
@@ -191,11 +198,9 @@ public class FeaturefluxLauncher {
         // El dashboard vive como directorio hermano: .../Proyectos/Flux control/dashboard
         File directorioProyectos = raizProyecto.getParentFile();
         File dirDashboard = new File(directorioProyectos, DIRECTORIO_DASHBOARD_RELATIVO);
-
         if (!dirDashboard.exists() || !dirDashboard.isDirectory()) {
-            throw new FileNotFoundException(
-                    "No se encontró el directorio del dashboard externo en: " + dirDashboard.getAbsolutePath()
-                    + ". Verifique que la carpeta '" + DIRECTORIO_DASHBOARD_RELATIVO + "' exista junto a la raíz del proyecto.");
+            System.out.println("[INFO] No se encontró dashboard externo en: " + dirDashboard.getAbsolutePath() + ". Se usará el frontend empaquetado en el módulo backend.");
+            return; // No fatal: permitimos continuar con el frontend interno
         }
 
         // Convertir a URI con formato file:/ compatible con ResourceHandlerRegistry de Spring

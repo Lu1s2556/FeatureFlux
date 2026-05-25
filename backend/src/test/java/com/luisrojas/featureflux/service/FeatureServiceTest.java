@@ -44,7 +44,7 @@ class FeatureServiceTest {
 
     @Test
     void testEvaluarFlagInactivoGlobalmente() {
-        FeatureFlag flag = new FeatureFlag(null, "mi_flag", "Flag inactivo", false, 100, null, null);
+        FeatureFlag flag = new FeatureFlag(null, "mi_flag", "mi_flag", "Flag inactivo", false, "global", 100, null, null);
         repository.save(flag);
 
         ContextoUsuario contexto = new ContextoUsuario("mi_flag", "usr_1", "ES", "USER");
@@ -55,7 +55,7 @@ class FeatureServiceTest {
 
     @Test
     void testEvaluarFlagSegmentacionPaisExito() {
-        FeatureFlag flag = new FeatureFlag(null, "flag_pais", "Flag por pais", true, 100, "ES,MX", null);
+        FeatureFlag flag = new FeatureFlag(null, "flag_pais", "flag_pais", "Flag por pais", true, "global", 100, "ES,MX", null);
         repository.save(flag);
 
         // País permitido
@@ -69,7 +69,7 @@ class FeatureServiceTest {
 
     @Test
     void testEvaluarFlagSegmentacionRolExito() {
-        FeatureFlag flag = new FeatureFlag(null, "flag_rol", "Flag por rol", true, 100, null, "ADMIN,VIP");
+        FeatureFlag flag = new FeatureFlag(null, "flag_rol", "flag_rol", "Flag por rol", true, "global", 100, null, "ADMIN,VIP");
         repository.save(flag);
 
         // Rol permitido
@@ -84,7 +84,7 @@ class FeatureServiceTest {
     @Test
     void testEvaluarFlagRolloutPorcentual() {
         // Flag con 50% de rollout
-        FeatureFlag flag = new FeatureFlag(null, "flag_rollout", "Rollout 50%", true, 50, null, null);
+        FeatureFlag flag = new FeatureFlag(null, "flag_rollout", "flag_rollout", "Rollout 50%", true, "porcentual", 50, null, null);
         repository.save(flag);
 
         // Hacemos pruebas con múltiples usuarios para asegurar que se comporte de forma determinista y coherente con el hash
@@ -106,7 +106,7 @@ class FeatureServiceTest {
 
     @Test
     void testCachéCaffeineEvitaLlamadasBD() {
-        FeatureFlag flag = new FeatureFlag(null, "flag_cache", "Flag cached", true, 100, null, null);
+        FeatureFlag flag = new FeatureFlag(null, "flag_cache", "flag_cache", "Flag cached", true, "global", 100, null, null);
         repository.save(flag);
 
         ContextoUsuario contexto = new ContextoUsuario("flag_cache", "usr_123", "ES", "USER");
@@ -122,7 +122,7 @@ class FeatureServiceTest {
         assertNotNull(wrapper);
         FeatureFlag flagEnCache = (FeatureFlag) wrapper.get();
         assertNotNull(flagEnCache);
-        assertEquals("flag_cache", flagEnCache.getNombre());
+        assertEquals("flag_cache", flagEnCache.getClave());
 
         // Eliminar el flag directamente de la base de datos
         repository.deleteAll();
