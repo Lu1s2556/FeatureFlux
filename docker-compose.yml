@@ -17,9 +17,11 @@ services:
       timeout: 5s
       retries: 5
 
-    mem_limit: 512m
-    mem_reservation: 256m
-    cpus: 0.5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 1024M
 
     command: >
       postgres -c shared_buffers=128MB
