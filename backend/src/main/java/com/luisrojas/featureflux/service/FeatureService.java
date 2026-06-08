@@ -1,15 +1,14 @@
 package com.luisrojas.featureflux.service;
 
-import java.util.Arrays;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
+import java.util.stream.Collectors;
 
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import com.luisrojas.featureflux.model.ContextoUsuario;
-import com.luisrojas.featureflux.model.FeatureFlag;
-import com.luisrojas.featureflux.repository.FeatureRepository;
+import com.luisrojas.featureflux.model.*;
+import com.luisrojas.featureflux.repository.*;
 import com.luisrojas.featureflux.util.UtilidadHash;
 
 import lombok.RequiredArgsConstructor;
@@ -18,7 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Servicio encargado de la gestión administrativa y evaluación de Feature Flags.
  * Proporciona operaciones CRUD completas con invalidación de caché Caffeine,
- * y el motor de evaluación determinista basado en SHA-256.
+ * soporte multi-entorno, auditoría y telemetría integrada.
  */
 @Service
 @RequiredArgsConstructor
@@ -26,6 +25,11 @@ import lombok.extern.slf4j.Slf4j;
 public class FeatureService {
 
     private final FeatureRepository repository;
+    private final FlagEnvironmentStateRepository envStateRepository;
+    private final AuditLogRepository auditLogRepository;
+    private final FeatureMetricsService metricsService;
+
+    // ── CRUD Principal ──────────────────────────────────────────────
 
     /**
      * Obtiene el listado completo de todas las banderas registradas.
@@ -67,12 +71,30 @@ public class FeatureService {
      * @throws IllegalArgumentException Si ya existe una bandera con la misma clave técnica.
      */
     @CacheEvict(value = "flags", allEntries = true)
+    @Transactional
     public FeatureFlag crear(FeatureFlag flag) {
         log.info("Creando nueva bandera: {}", flag.getClave());
         if (repository.findByClave(flag.getClave()).isPresent()) {
             throw new IllegalArgumentException("Ya existe una bandera con la clave técnica: " + flag.getClave());
         }
-        return repository.save(flag);
+        FeatureFlag nueva = repository.save(flag);
+
+        // Crear estados iniciales para los tres entornos
+        for (String env : List.of("DEV", "QA", "PROD")) {
+            FlagEnvironmentState state = new FlagEnvironmentState();
+            state.setFlag(nueva);
+            state.setEnvironment(env);
+            state.setActivo(env.equals("DEV") ? nueva.isActivo() : false);
+            state.setEstrategia(nueva.getEstrategia());
+            state.setPorcentajeRollout(nueva.getPorcentajeRollout());
+            state.setReglaPais(nueva.getReglaPais());
+            state.setReglaRol(nueva.getReglaRol());
+            envStateRepository.save(state);
+        }
+
+        registrarAuditoria(nueva.getClave(), "CREAR",
+                "Bandera creada con estrategia: " + nueva.getEstrategia(), null);
+        return nueva;
     }
 
     /**
@@ -102,6 +124,9 @@ public class FeatureService {
                 }
                 flag.setClave(datosActualizados.getClave());
             }
+
+            registrarAuditoria(flag.getClave(), "ACTUALIZAR",
+                    "Estado: " + (flag.isActivo() ? "ON" : "OFF") + ", Estrategia: " + flag.getEstrategia(), null);
             return repository.save(flag);
         }).orElseThrow(() -> new IllegalArgumentException("No se encontró la bandera con ID: " + id));
     }
@@ -112,10 +137,62 @@ public class FeatureService {
      * @param id Identificador de la bandera a eliminar.
      */
     @CacheEvict(value = "flags", allEntries = true)
+    @Transactional
     public void eliminar(Long id) {
         log.info("Eliminando bandera con ID: {}", id);
+        repository.findById(id).ifPresent(flag -> {
+            registrarAuditoria(flag.getClave(), "ELIMINAR", "Bandera eliminada del sistema", null);
+            envStateRepository.deleteByFlagId(id);
+        });
         repository.deleteById(id);
     }
+
+    // ── Multi-entorno ───────────────────────────────────────────────
+
+    /**
+     * Obtiene los estados de todas las flags en un entorno específico.
+     */
+    public List<FlagEnvironmentState> obtenerEstadosPorEntorno(String environment) {
+        return envStateRepository.findByEnvironment(environment.toUpperCase());
+    }
+
+    /**
+     * Obtiene los estados de un flag en todos los entornos.
+     */
+    public List<FlagEnvironmentState> obtenerEstadosDeFlag(Long flagId) {
+        return envStateRepository.findByFlagId(flagId);
+    }
+
+    /**
+     * Actualiza el estado de un flag en un entorno específico.
+     */
+    @CacheEvict(value = "flags", allEntries = true)
+    public FlagEnvironmentState actualizarEstadoEntorno(Long flagId, String environment,
+            FlagEnvironmentState datos) {
+        String env = environment.toUpperCase();
+        FlagEnvironmentState state = envStateRepository.findByFlagIdAndEnvironment(flagId, env)
+                .orElseGet(() -> {
+                    FlagEnvironmentState nuevo = new FlagEnvironmentState();
+                    nuevo.setFlag(repository.findById(flagId)
+                            .orElseThrow(() -> new IllegalArgumentException("Flag no encontrado: " + flagId)));
+                    nuevo.setEnvironment(env);
+                    return nuevo;
+                });
+
+        state.setActivo(datos.isActivo());
+        state.setEstrategia(datos.getEstrategia());
+        state.setPorcentajeRollout(datos.getPorcentajeRollout());
+        state.setReglaPais(datos.getReglaPais());
+        state.setReglaRol(datos.getReglaRol());
+
+        String clave = state.getFlag().getClave();
+        registrarAuditoria(clave, "ACTUALIZAR_ENTORNO",
+                env + " -> " + (datos.isActivo() ? "ON" : "OFF") + " (" + datos.getEstrategia() + ")", env);
+
+        return envStateRepository.save(state);
+    }
+
+    // ── Evaluación ──────────────────────────────────────────────────
 
     /**
      * Evalúa si un Feature Flag está activo para un usuario específico y su contexto.
@@ -143,6 +220,7 @@ public class FeatureService {
         // 1. Verificar estado global del flag
         if (!flag.isActivo()) {
             log.debug("Feature Flag '{}' inactivo globalmente", claveFlag);
+            metricsService.registrarEvaluacion(claveFlag, "DEV", false);
             return false;
         }
 
@@ -152,6 +230,7 @@ public class FeatureService {
             String paisUsuario = contexto.getPais();
             if (paisUsuario == null || paisUsuario.isBlank()) {
                 log.debug("Feature Flag '{}' requiere regla de país, pero el usuario no tiene país asignado", claveFlag);
+                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
             boolean paisCoincide = Arrays.stream(reglaPais.split(","))
@@ -160,6 +239,7 @@ public class FeatureService {
             if (!paisCoincide) {
                 log.debug("Usuario con país '{}' no califica para el flag '{}' (países permitidos: {})",
                         paisUsuario, claveFlag, reglaPais);
+                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
         }
@@ -170,6 +250,7 @@ public class FeatureService {
             String rolUsuario = contexto.getRol();
             if (rolUsuario == null || rolUsuario.isBlank()) {
                 log.debug("Feature Flag '{}' requiere regla de rol, pero el usuario no tiene rol asignado", claveFlag);
+                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
             boolean rolCoincide = Arrays.stream(reglaRol.split(","))
@@ -178,6 +259,7 @@ public class FeatureService {
             if (!rolCoincide) {
                 log.debug("Usuario con rol '{}' no califica para el flag '{}' (roles permitidos: {})",
                         rolUsuario, claveFlag, reglaRol);
+                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
         }
@@ -188,6 +270,7 @@ public class FeatureService {
             String usuarioId = contexto.getUsuarioId();
             if (usuarioId == null || usuarioId.isBlank()) {
                 log.warn("Feature Flag '{}' requiere rollout porcentual, pero el usuarioId está vacío", claveFlag);
+                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
 
@@ -195,6 +278,7 @@ public class FeatureService {
             if (porcentajeUsuario >= porcentaje) {
                 log.debug("Usuario '{}' (hash: {}) quedó fuera del rollout de '{}' (porcentaje del flag: {}%)",
                         usuarioId, porcentajeUsuario, claveFlag, porcentaje);
+                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
             log.debug("Usuario '{}' (hash: {}) califica para el rollout de '{}' (porcentaje del flag: {}%)",
@@ -202,6 +286,216 @@ public class FeatureService {
         }
 
         // Si supera todos los filtros, el flag está activo
+        metricsService.registrarEvaluacion(claveFlag, "DEV", true);
         return true;
+    }
+
+    /**
+     * Evalúa un flag específicamente en un entorno dado, usando el estado de ese entorno.
+     */
+    public boolean evaluarFlagEnEntorno(ContextoUsuario contexto, String environment) {
+        if (contexto == null || contexto.getNombreFlag() == null || contexto.getNombreFlag().isBlank()) {
+            return false;
+        }
+
+        String claveFlag = contexto.getNombreFlag();
+        Optional<FeatureFlag> flagOpt = obtenerFlagPorClave(claveFlag);
+        if (flagOpt.isEmpty()) return false;
+
+        FeatureFlag flag = flagOpt.get();
+        String env = environment.toUpperCase();
+
+        // Buscar el estado del entorno
+        Optional<FlagEnvironmentState> stateOpt = envStateRepository.findByFlagIdAndEnvironment(flag.getId(), env);
+        if (stateOpt.isEmpty() || !stateOpt.get().isActivo()) {
+            metricsService.registrarEvaluacion(claveFlag, env, false);
+            return false;
+        }
+
+        FlagEnvironmentState state = stateOpt.get();
+
+        // Evaluar reglas del entorno
+        if (state.getReglaPais() != null && !state.getReglaPais().isBlank()) {
+            if (contexto.getPais() == null || Arrays.stream(state.getReglaPais().split(","))
+                    .map(String::trim)
+                    .noneMatch(p -> p.equalsIgnoreCase(contexto.getPais().trim()))) {
+                metricsService.registrarEvaluacion(claveFlag, env, false);
+                return false;
+            }
+        }
+
+        if (state.getReglaRol() != null && !state.getReglaRol().isBlank()) {
+            if (contexto.getRol() == null || Arrays.stream(state.getReglaRol().split(","))
+                    .map(String::trim)
+                    .noneMatch(r -> r.equalsIgnoreCase(contexto.getRol().trim()))) {
+                metricsService.registrarEvaluacion(claveFlag, env, false);
+                return false;
+            }
+        }
+
+        if ("porcentual".equalsIgnoreCase(state.getEstrategia()) && state.getPorcentajeRollout() != null) {
+            if (contexto.getUsuarioId() == null || contexto.getUsuarioId().isBlank()) {
+                metricsService.registrarEvaluacion(claveFlag, env, false);
+                return false;
+            }
+            int hash = UtilidadHash.calcularPorcentaje(claveFlag, contexto.getUsuarioId());
+            if (hash >= state.getPorcentajeRollout()) {
+                metricsService.registrarEvaluacion(claveFlag, env, false);
+                return false;
+            }
+        }
+
+        metricsService.registrarEvaluacion(claveFlag, env, true);
+        return true;
+    }
+
+    // ── Exportación / Importación (Config-as-Code) ──────────────────
+
+    /**
+     * Exporta todas las banderas a una estructura de mapas para serializar a JSON.
+     */
+    public List<Map<String, Object>> exportarFlags() {
+        List<FeatureFlag> flags = repository.findAll();
+        List<Map<String, Object>> resultado = new ArrayList<>();
+
+        for (FeatureFlag flag : flags) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("clave", flag.getClave());
+            entry.put("nombre", flag.getNombre());
+            entry.put("descripcion", flag.getDescripcion());
+            entry.put("activo", flag.isActivo());
+            entry.put("estrategia", flag.getEstrategia());
+            entry.put("porcentajeRollout", flag.getPorcentajeRollout());
+            entry.put("reglaPais", flag.getReglaPais());
+            entry.put("reglaRol", flag.getReglaRol());
+
+            // Incluir estados por entorno
+            List<FlagEnvironmentState> envStates = envStateRepository.findByFlagId(flag.getId());
+            Map<String, Object> entornos = new LinkedHashMap<>();
+            for (FlagEnvironmentState s : envStates) {
+                Map<String, Object> envData = new LinkedHashMap<>();
+                envData.put("activo", s.isActivo());
+                envData.put("estrategia", s.getEstrategia());
+                envData.put("porcentajeRollout", s.getPorcentajeRollout());
+                envData.put("reglaPais", s.getReglaPais());
+                envData.put("reglaRol", s.getReglaRol());
+                entornos.put(s.getEnvironment(), envData);
+            }
+            entry.put("entornos", entornos);
+            resultado.add(entry);
+        }
+        return resultado;
+    }
+
+    /**
+     * Importa banderas desde una lista de mapas (deserializado de JSON).
+     * Si la bandera ya existe (por clave), la actualiza; si no, la crea.
+     */
+    @CacheEvict(value = "flags", allEntries = true)
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public int importarFlags(List<Map<String, Object>> datos) {
+        int importados = 0;
+        for (Map<String, Object> entry : datos) {
+            String clave = (String) entry.get("clave");
+            if (clave == null || clave.isBlank()) continue;
+
+            FeatureFlag flag = repository.findByClave(clave).orElse(new FeatureFlag());
+            flag.setClave(clave);
+            flag.setNombre((String) entry.getOrDefault("nombre", clave));
+            flag.setDescripcion((String) entry.get("descripcion"));
+            flag.setActivo(Boolean.TRUE.equals(entry.get("activo")));
+            flag.setEstrategia((String) entry.getOrDefault("estrategia", "global"));
+            if (entry.get("porcentajeRollout") != null) {
+                flag.setPorcentajeRollout(((Number) entry.get("porcentajeRollout")).intValue());
+            }
+            flag.setReglaPais((String) entry.get("reglaPais"));
+            flag.setReglaRol((String) entry.get("reglaRol"));
+            repository.save(flag);
+
+            // Importar estados por entorno si existen
+            Object entornosObj = entry.get("entornos");
+            if (entornosObj instanceof Map) {
+                Map<String, Object> entornos = (Map<String, Object>) entornosObj;
+                for (Map.Entry<String, Object> envEntry : entornos.entrySet()) {
+                    if (envEntry.getValue() instanceof Map) {
+                        Map<String, Object> envData = (Map<String, Object>) envEntry.getValue();
+                        FlagEnvironmentState state = envStateRepository
+                                .findByFlagIdAndEnvironment(flag.getId(), envEntry.getKey())
+                                .orElse(new FlagEnvironmentState());
+                        state.setFlag(flag);
+                        state.setEnvironment(envEntry.getKey());
+                        state.setActivo(Boolean.TRUE.equals(envData.get("activo")));
+                        state.setEstrategia((String) envData.getOrDefault("estrategia", "global"));
+                        if (envData.get("porcentajeRollout") != null) {
+                            state.setPorcentajeRollout(((Number) envData.get("porcentajeRollout")).intValue());
+                        }
+                        state.setReglaPais((String) envData.get("reglaPais"));
+                        state.setReglaRol((String) envData.get("reglaRol"));
+                        envStateRepository.save(state);
+                    }
+                }
+            }
+
+            registrarAuditoria(clave, "IMPORTAR", "Flag importado desde configuración externa", null);
+            importados++;
+        }
+        return importados;
+    }
+
+    // ── Auditoría ───────────────────────────────────────────────────
+
+    /**
+     * Registra un evento de auditoría.
+     */
+    public void registrarAuditoria(String flagClave, String accion, String detalle, String entorno) {
+        AuditLog log = new AuditLog();
+        log.setFlagClave(flagClave);
+        log.setAccion(accion);
+        log.setDetalle(detalle);
+        log.setEntorno(entorno);
+        auditLogRepository.save(log);
+    }
+
+    /**
+     * Obtiene los últimos registros de auditoría.
+     */
+    public List<AuditLog> obtenerAuditoria() {
+        return auditLogRepository.findTop100ByOrderByFechaDesc();
+    }
+
+    /**
+     * Obtiene la configuración de todos los flags para un entorno específico (SDK Bootstrap).
+     * Retorna un mapa clave -> estado para que el SDK pueda evaluarlos localmente.
+     */
+    public List<Map<String, Object>> obtenerConfigSdk(String environment) {
+        String env = environment.toUpperCase();
+        List<FeatureFlag> flags = repository.findAll();
+        List<Map<String, Object>> resultado = new ArrayList<>();
+
+        for (FeatureFlag flag : flags) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("clave", flag.getClave());
+
+            // Buscar estado del entorno específico
+            Optional<FlagEnvironmentState> stateOpt = envStateRepository.findByFlagIdAndEnvironment(flag.getId(), env);
+            if (stateOpt.isPresent()) {
+                FlagEnvironmentState s = stateOpt.get();
+                entry.put("activo", s.isActivo());
+                entry.put("estrategia", s.getEstrategia());
+                entry.put("porcentajeRollout", s.getPorcentajeRollout());
+                entry.put("reglaPais", s.getReglaPais());
+                entry.put("reglaRol", s.getReglaRol());
+            } else {
+                // Fallback al estado global del flag
+                entry.put("activo", flag.isActivo());
+                entry.put("estrategia", flag.getEstrategia());
+                entry.put("porcentajeRollout", flag.getPorcentajeRollout());
+                entry.put("reglaPais", flag.getReglaPais());
+                entry.put("reglaRol", flag.getReglaRol());
+            }
+            resultado.add(entry);
+        }
+        return resultado;
     }
 }
