@@ -79,19 +79,6 @@ public class FeatureService {
         }
         FeatureFlag nueva = repository.save(flag);
 
-        // Crear estados iniciales para los tres entornos
-        for (String env : List.of("DEV", "QA", "PROD")) {
-            FlagEnvironmentState state = new FlagEnvironmentState();
-            state.setFlag(nueva);
-            state.setEnvironment(env);
-            state.setActivo(env.equals("DEV") ? nueva.isActivo() : false);
-            state.setEstrategia(nueva.getEstrategia());
-            state.setPorcentajeRollout(nueva.getPorcentajeRollout());
-            state.setReglaPais(nueva.getReglaPais());
-            state.setReglaRol(nueva.getReglaRol());
-            envStateRepository.save(state);
-        }
-
         registrarAuditoria(nueva.getClave(), "CREAR",
                 "Bandera creada con estrategia: " + nueva.getEstrategia(), null);
         return nueva;
