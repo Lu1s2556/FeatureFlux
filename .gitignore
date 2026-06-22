@@ -31,6 +31,8 @@ backend/**/generated-sources/
 # Carpetas específicas del proyecto que no quieres versionar
 contexto fases/
 frontend/
+.agents/
+.antigravity/
 
 # Archivos específicos a ignorar
 markdown.md
