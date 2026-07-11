@@ -9,7 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.luisrojas.featureflux.model.*;
 import com.luisrojas.featureflux.repository.*;
-import com.luisrojas.featureflux.util.UtilidadHash;
+import java.time.LocalDateTime;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,7 +27,7 @@ public class FeatureService {
     private final FeatureRepository repository;
     private final FlagEnvironmentStateRepository envStateRepository;
     private final AuditLogRepository auditLogRepository;
-    private final FeatureMetricsService metricsService;
+    private final FlagMetricsRepository metricsRepository;
 
     // ── CRUD Principal ──────────────────────────────────────────────
 
@@ -207,7 +207,7 @@ public class FeatureService {
         // 1. Verificar estado global del flag
         if (!flag.isActivo()) {
             log.debug("Feature Flag '{}' inactivo globalmente", claveFlag);
-            metricsService.registrarEvaluacion(claveFlag, "DEV", false);
+            this.registrarEvaluacion(claveFlag, "DEV", false);
             return false;
         }
 
@@ -217,7 +217,7 @@ public class FeatureService {
             String paisUsuario = contexto.getPais();
             if (paisUsuario == null || paisUsuario.isBlank()) {
                 log.debug("Feature Flag '{}' requiere regla de país, pero el usuario no tiene país asignado", claveFlag);
-                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
+                this.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
             boolean paisCoincide = Arrays.stream(reglaPais.split(","))
@@ -226,7 +226,7 @@ public class FeatureService {
             if (!paisCoincide) {
                 log.debug("Usuario con país '{}' no califica para el flag '{}' (países permitidos: {})",
                         paisUsuario, claveFlag, reglaPais);
-                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
+                this.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
         }
@@ -237,7 +237,7 @@ public class FeatureService {
             String rolUsuario = contexto.getRol();
             if (rolUsuario == null || rolUsuario.isBlank()) {
                 log.debug("Feature Flag '{}' requiere regla de rol, pero el usuario no tiene rol asignado", claveFlag);
-                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
+                this.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
             boolean rolCoincide = Arrays.stream(reglaRol.split(","))
@@ -246,7 +246,7 @@ public class FeatureService {
             if (!rolCoincide) {
                 log.debug("Usuario con rol '{}' no califica para el flag '{}' (roles permitidos: {})",
                         rolUsuario, claveFlag, reglaRol);
-                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
+                this.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
         }
@@ -257,15 +257,15 @@ public class FeatureService {
             String usuarioId = contexto.getUsuarioId();
             if (usuarioId == null || usuarioId.isBlank()) {
                 log.warn("Feature Flag '{}' requiere rollout porcentual, pero el usuarioId está vacío", claveFlag);
-                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
+                this.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
 
-            int porcentajeUsuario = UtilidadHash.calcularPorcentaje(claveFlag, usuarioId);
+            int porcentajeUsuario = calcularPorcentaje(claveFlag, usuarioId);
             if (porcentajeUsuario >= porcentaje) {
                 log.debug("Usuario '{}' (hash: {}) quedó fuera del rollout de '{}' (porcentaje del flag: {}%)",
                         usuarioId, porcentajeUsuario, claveFlag, porcentaje);
-                metricsService.registrarEvaluacion(claveFlag, "DEV", false);
+                this.registrarEvaluacion(claveFlag, "DEV", false);
                 return false;
             }
             log.debug("Usuario '{}' (hash: {}) califica para el rollout de '{}' (porcentaje del flag: {}%)",
@@ -273,7 +273,7 @@ public class FeatureService {
         }
 
         // Si supera todos los filtros, el flag está activo
-        metricsService.registrarEvaluacion(claveFlag, "DEV", true);
+        this.registrarEvaluacion(claveFlag, "DEV", true);
         return true;
     }
 
@@ -295,7 +295,7 @@ public class FeatureService {
         // Buscar el estado del entorno
         Optional<FlagEnvironmentState> stateOpt = envStateRepository.findByFlagIdAndEnvironment(flag.getId(), env);
         if (stateOpt.isEmpty() || !stateOpt.get().isActivo()) {
-            metricsService.registrarEvaluacion(claveFlag, env, false);
+            this.registrarEvaluacion(claveFlag, env, false);
             return false;
         }
 
@@ -306,7 +306,7 @@ public class FeatureService {
             if (contexto.getPais() == null || Arrays.stream(state.getReglaPais().split(","))
                     .map(String::trim)
                     .noneMatch(p -> p.equalsIgnoreCase(contexto.getPais().trim()))) {
-                metricsService.registrarEvaluacion(claveFlag, env, false);
+                this.registrarEvaluacion(claveFlag, env, false);
                 return false;
             }
         }
@@ -315,24 +315,24 @@ public class FeatureService {
             if (contexto.getRol() == null || Arrays.stream(state.getReglaRol().split(","))
                     .map(String::trim)
                     .noneMatch(r -> r.equalsIgnoreCase(contexto.getRol().trim()))) {
-                metricsService.registrarEvaluacion(claveFlag, env, false);
+                this.registrarEvaluacion(claveFlag, env, false);
                 return false;
             }
         }
 
         if ("porcentual".equalsIgnoreCase(state.getEstrategia()) && state.getPorcentajeRollout() != null) {
             if (contexto.getUsuarioId() == null || contexto.getUsuarioId().isBlank()) {
-                metricsService.registrarEvaluacion(claveFlag, env, false);
+                this.registrarEvaluacion(claveFlag, env, false);
                 return false;
             }
-            int hash = UtilidadHash.calcularPorcentaje(claveFlag, contexto.getUsuarioId());
+            int hash = calcularPorcentaje(claveFlag, contexto.getUsuarioId());
             if (hash >= state.getPorcentajeRollout()) {
-                metricsService.registrarEvaluacion(claveFlag, env, false);
+                this.registrarEvaluacion(claveFlag, env, false);
                 return false;
             }
         }
 
-        metricsService.registrarEvaluacion(claveFlag, env, true);
+        this.registrarEvaluacion(claveFlag, env, true);
         return true;
     }
 
@@ -484,5 +484,30 @@ public class FeatureService {
             resultado.add(entry);
         }
         return resultado;
+    }
+
+    public void registrarEvaluacion(String flagClave, String entorno, boolean activo) {
+        FlagMetrics metrica = new FlagMetrics();
+        metrica.setFlagClave(flagClave);
+        metrica.setEntorno(entorno);
+        metrica.setFechaHora(LocalDateTime.now());
+        metrica.setEvaluaciones(1L);
+        metrica.setActivaciones(activo ? 1L : 0L);
+        metricsRepository.save(metrica);
+    }
+
+    public static int calcularPorcentaje(String nombreFlag, String usuarioId) {
+        if (nombreFlag == null || nombreFlag.isBlank()) {
+            throw new IllegalArgumentException("El nombre del flag no puede estar vacio");
+        }
+        if (usuarioId == null || usuarioId.isBlank()) {
+            throw new IllegalArgumentException("El ID de usuario no puede estar vacio");
+        }
+        String entrada = nombreFlag + usuarioId;
+        int hash = 0;
+        for (int i = 0; i < entrada.length(); i++) {
+            hash = ((hash << 5) - hash) + entrada.charAt(i);
+        }
+        return Math.abs(hash) % 100;
     }
 }

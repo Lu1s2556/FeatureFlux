@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.luisrojas.featureflux.model.*;
-import com.luisrojas.featureflux.service.FeatureMetricsService;
+import com.luisrojas.featureflux.repository.FlagMetricsRepository;
 import com.luisrojas.featureflux.service.FeatureService;
 
 import lombok.RequiredArgsConstructor;
@@ -31,7 +31,7 @@ import lombok.extern.slf4j.Slf4j;
 public class FeatureController {
 
     private final FeatureService featureService;
-    private final FeatureMetricsService metricsService;
+    private final FlagMetricsRepository metricsRepository;
 
     /** Lista de emisores SSE conectados para notificaciones en tiempo real. */
     private final CopyOnWriteArrayList<SseEmitter> sseEmitters = new CopyOnWriteArrayList<>();
@@ -115,9 +115,7 @@ public class FeatureController {
         }
 
         boolean resultado = featureService.evaluarFlag(contexto);
-        RespuestaEvaluacion respuesta = new RespuestaEvaluacion(resultado);
-
-        return ResponseEntity.ok(respuesta);
+        return ResponseEntity.ok(Map.of("activo", resultado));
     }
 
     /**
@@ -131,7 +129,7 @@ public class FeatureController {
                     .body("El nombre del flag ('nombreFlag') es requerido y no puede estar vacío.");
         }
         boolean resultado = featureService.evaluarFlagEnEntorno(contexto, entorno);
-        return ResponseEntity.ok(new RespuestaEvaluacion(resultado));
+        return ResponseEntity.ok(Map.of("activo", resultado));
     }
 
     // ── Multi-entorno ───────────────────────────────────────────────
@@ -217,13 +215,14 @@ public class FeatureController {
     // ── Métricas ────────────────────────────────────────────────────
 
     /**
+    /**
      * Obtiene el resumen de métricas por flag en las últimas N horas.
      */
     @GetMapping("/metricas/resumen")
     public ResponseEntity<List<Map<String, Object>>> obtenerResumenMetricas(
             @RequestParam(defaultValue = "24") int horas) {
         LocalDateTime desde = LocalDateTime.now().minusHours(horas);
-        List<Object[]> datos = metricsService.obtenerResumen(desde);
+        List<Object[]> datos = metricsRepository.obtenerResumenPorFlag(desde);
         List<Map<String, Object>> resultado = new ArrayList<>();
 
         for (Object[] fila : datos) {
@@ -244,7 +243,7 @@ public class FeatureController {
             @RequestParam(defaultValue = "24") int horas) {
         LocalDateTime hasta = LocalDateTime.now();
         LocalDateTime desde = hasta.minusHours(horas);
-        return ResponseEntity.ok(metricsService.obtenerDetalle(desde, hasta));
+        return ResponseEntity.ok(metricsRepository.findByFechaHoraBetweenOrderByFechaHoraAsc(desde, hasta));
     }
 
     // ── Auditoría ───────────────────────────────────────────────────
@@ -292,7 +291,7 @@ public class FeatureController {
                     String flagClave = (String) eval.get("flag");
                     Boolean activo = (Boolean) eval.get("activo");
                     if (flagClave != null && activo != null) {
-                        metricsService.registrarEvaluacion(flagClave, entorno, activo);
+                        featureService.registrarEvaluacion(flagClave, entorno, activo);
                     }
                 }
             }
@@ -384,7 +383,7 @@ public class FeatureController {
         // Paso 4: Rollout porcentual
         if ("porcentual".equalsIgnoreCase(flag.getEstrategia()) && flag.getPorcentajeRollout() != null) {
             if (contexto.getUsuarioId() != null && !contexto.getUsuarioId().isBlank()) {
-                int hash = com.luisrojas.featureflux.util.UtilidadHash.calcularPorcentaje(clave,
+                int hash = FeatureService.calcularPorcentaje(clave,
                         contexto.getUsuarioId());
                 boolean pasa = hash < flag.getPorcentajeRollout();
                 pasos.add(Map.of("regla", "ROLLOUT_PORCENTUAL", "resultado", pasa ? "OK" : "FALLO",

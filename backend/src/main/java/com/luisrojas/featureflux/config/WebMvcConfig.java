@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 public class WebMvcConfig implements WebMvcConfigurer {
 
     /** Duración de caché para recursos estáticos en entorno de desarrollo (minutos). */
-    private static final int DURACION_CACHE_MINUTOS = 10;
+    
 
     /**
      * URI absoluta del directorio de frontend externo.
@@ -34,6 +34,6 @@ public class WebMvcConfig implements WebMvcConfigurer {
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         registry.addResourceHandler("/dashboard/**")
                 .addResourceLocations(rutaFrontendExterna, "classpath:/static/Flux control/")
-                .setCacheControl(CacheControl.maxAge(DURACION_CACHE_MINUTOS, TimeUnit.MINUTES));
+                .setCacheControl(CacheControl.maxAge(10, TimeUnit.MINUTES));
     }
 }
